@@ -18,6 +18,9 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 	}
 
 	usage := UsageFromResponsesUsage(resp.Usage)
+	if responseStatusString(resp) == "failed" || resp.Error != nil {
+		return nil, usage, claudeResponseFailure(resp, "", "")
+	}
 	claudeResponse := &dto.ClaudeResponse{
 		Id:    resp.ID,
 		Type:  "message",
@@ -153,4 +156,26 @@ func responsesAnnotationIndex(value any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// A response.failed event carries details inside response.error, while
+// a standalone error event supplies code and message at the top level.
+func claudeResponseFailure(resp *dto.OpenAIResponsesResponse, code, message string) error {
+	if resp != nil {
+		if upstream := resp.GetOpenAIError(); upstream != nil {
+			if nested, ok := upstream.Code.(string); ok && nested != "" {
+				code = nested
+			}
+			if upstream.Message != "" {
+				message = upstream.Message
+			}
+		}
+	}
+	details := []string{"response.failed"}
+	for _, value := range []string{code, message} {
+		if value = strings.TrimSpace(value); value != "" {
+			details = append(details, value)
+		}
+	}
+	return errors.New(strings.Join(details, ": "))
 }
