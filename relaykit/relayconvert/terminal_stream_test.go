@@ -242,7 +242,8 @@ func TestClaudeTargetStatefulStreamTerminalTail(t *testing.T) {
 			TotalTokens:      18,
 		}
 		info.ClaudeConvertInfo.Usage = preseeded
-		finalResults, err := FinalizeStreamResponse(nil, info, state)
+		state.SetUsage(preseeded)
+		finalResults, err := ConvertStreamResponseChunk(nil, info, state, &dto.ResponsesStreamResponse{Type: "response.completed", Response: &dto.OpenAIResponsesResponse{Status: []byte(`"completed"`)}})
 		require.NoError(t, err)
 		require.Len(t, finalResults, 3)
 		assert.Same(t, preseeded, info.ClaudeConvertInfo.Usage)
