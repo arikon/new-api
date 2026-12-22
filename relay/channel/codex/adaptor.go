@@ -103,6 +103,7 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	request.Store = json.RawMessage("false")
 	// rm max_output_tokens
 	request.MaxOutputTokens = nil
+	request.Metadata = nil
 	request.Temperature = nil
 	request.FrequencyPenalty = nil
 	request.PresencePenalty = nil
