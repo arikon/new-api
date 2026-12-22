@@ -213,6 +213,9 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
   })
   const [groups, setGroups] = useState(props.instance?.groups ?? [])
   const [models, setModels] = useState(props.instance?.models ?? [])
+  const [modelPatterns, setModelPatterns] = useState(
+    props.instance?.model_patterns ?? false
+  )
   const [modelScope, setModelScope] = useState<ModelScope>(
     models.length > 0 ? 'chosen' : 'all'
   )
@@ -280,6 +283,11 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       global: scope === 'all',
       groups: scope === 'groups' ? groups : [],
       models: modelScope === 'chosen' ? models : [],
+      ...(!followsPlugin &&
+        modelScope === 'chosen' &&
+        modelPatterns && {
+          model_patterns: true,
+        }),
       config,
     }
     if (!followsPlugin) return instance
@@ -555,6 +563,18 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
                 createLabel='Add custom model "{{value}}"'
                 maxVisibleChips={8}
               />
+            )}
+            {!followsPlugin && modelScope === 'chosen' && (
+              <label className='flex items-center gap-2.5 text-sm'>
+                <Switch
+                  checked={modelPatterns}
+                  disabled={props.saving}
+                  onCheckedChange={setModelPatterns}
+                />
+                {t(
+                  'Match model prefixes with a single trailing * (e.g. gpt-*)'
+                )}
+              </label>
             )}
             {showAllErrors && modelsMissing && (
               <FieldError>{t('Pick at least one model')}</FieldError>

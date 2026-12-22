@@ -165,6 +165,7 @@ func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance
 				return nil, common.NewMessage("Plugin {{plugin}} changed where it runs; review it again before saving", map[string]any{"plugin": instance.Plugin})
 			}
 			instance.Global, instance.Groups, instance.Models = false, []string{}, []string{}
+			instance.ModelPatterns = false
 			instance.PluginScope = instance.PluginScope.Clone()
 		}
 		if !ok {

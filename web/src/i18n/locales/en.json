@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "Match Any (OR)",
     "Match Mode": "Match Mode",
     "Match model name exactly": "Match model name exactly",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "Match model prefixes with a single trailing * (e.g. gpt-*)",
     "Match models containing this name": "Match models containing this name",
     "Match models ending with this name": "Match models ending with this name",
     "Match models starting with this name": "Match models starting with this name",

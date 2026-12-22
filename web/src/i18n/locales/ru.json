@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "Любое совпадение (OR)",
     "Match Mode": "Режим сопоставления",
     "Match model name exactly": "Точное совпадение имени модели",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "Искать модели по префиксу с одной * в конце (например, gpt-*)",
     "Match models containing this name": "Совпадение моделей, содержащих это имя",
     "Match models ending with this name": "Совпадение моделей, заканчивающихся на это имя",
     "Match models starting with this name": "Совпадение моделей, начинающихся с этого имени",

@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "Bất kỳ khớp (OR)",
     "Match Mode": "Chế độ khớp",
     "Match model name exactly": "Khớp chính xác tên mô hình",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "Khớp tiền tố mô hình bằng một dấu * ở cuối (ví dụ gpt-*)",
     "Match models containing this name": "Khớp các mô hình chứa tên này",
     "Match models ending with this name": "Khớp các mô hình kết thúc bằng tên này",
     "Match models starting with this name": "Khớp các mô hình bắt đầu bằng tên này",

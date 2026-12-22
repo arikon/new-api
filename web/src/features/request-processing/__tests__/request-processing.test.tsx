@@ -475,7 +475,12 @@ test('chosen models, picked or typed in, reach the saved instance', async () => 
   })
   await user.click(picker)
   await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
-  await user.type(picker, 'my-model{Enter}')
+  await user.type(picker, 'gpt-*{Enter}')
+  const patterns = within(dialog).getByRole('switch', {
+    name: /Match model prefixes/,
+  })
+  expect(patterns).not.toBeChecked()
+  await user.click(patterns)
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
@@ -483,12 +488,18 @@ test('chosen models, picked or typed in, reach the saved instance', async () => 
     .instances
   expect(saved[3]).toMatchObject({
     global: true,
-    models: ['gpt-4o', 'my-model'],
+    models: ['gpt-4o', 'gpt-*'],
+    model_patterns: true,
   })
 })
 
 test('switching back to all models saves an empty model list', async () => {
-  instances[1] = { ...instances[1], config: { message: 'No' } }
+  instances[1] = {
+    ...instances[1],
+    model_patterns: true,
+    models: ['gpt-*'],
+    config: { message: 'No' },
+  }
   const put = mockSave()
   const user = userEvent.setup()
   renderInstances()
@@ -496,6 +507,9 @@ test('switching back to all models saves an empty model list', async () => {
 
   await user.click(screen.getByRole('button', { name: 'Edit VIP filter' }))
   const dialog = await screen.findByRole('dialog')
+  expect(
+    within(dialog).getByRole('switch', { name: /Match model prefixes/ })
+  ).toBeChecked()
   await user.click(within(dialog).getByRole('radio', { name: /All models/ }))
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
@@ -503,6 +517,7 @@ test('switching back to all models saves an empty model list', async () => {
   const saved = (put.mock.calls[0][1] as { instances: RequestPluginInstance[] })
     .instances
   expect(saved[1]).toMatchObject({ groups: ['vip', 'svip'], models: [] })
+  expect(saved[1]).not.toHaveProperty('model_patterns')
 })
 
 test('a config the gateway rejects keeps the editor open with its message', async () => {

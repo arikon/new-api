@@ -3,6 +3,7 @@ package request_plugin_setting
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -25,17 +26,38 @@ const InstancesOption = "request_plugin_setting.instances"
 // update that narrows its scope applies at once, and one that widens it
 // reaches the new requests once an administrator confirms it again.
 type Instance struct {
-	ID      string          `json:"id"`
-	Name    string          `json:"name"`
-	Plugin  string          `json:"plugin"`
-	Enabled bool            `json:"enabled"`
-	Global  bool            `json:"global"`
-	Groups  []string        `json:"groups"`
-	Models  []string        `json:"models"`
-	Config  json.RawMessage `json:"config"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Plugin        string          `json:"plugin"`
+	Enabled       bool            `json:"enabled"`
+	Global        bool            `json:"global"`
+	Groups        []string        `json:"groups"`
+	Models        []string        `json:"models"`
+	ModelPatterns bool            `json:"model_patterns,omitempty"`
+	Config        json.RawMessage `json:"config"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
 	PluginScope *Scope `json:"plugin_scope,omitempty"`
+}
+
+// MatchesModel filters a manually placed instance. Keep names literal unless
+// the administrator opts into a single trailing star after a nonempty prefix.
+func (i *Instance) MatchesModel(model, base string) bool {
+	if len(i.Models) == 0 {
+		return true
+	}
+	for _, name := range i.Models {
+		if name == model || name == base {
+			return true
+		}
+		if i.ModelPatterns {
+			prefix, pattern := strings.CutSuffix(name, "*")
+			if pattern && prefix != "" && !strings.Contains(prefix, "*") && strings.HasPrefix(model, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Scope is a plugin's scope as an administrator confirmed it: its models

@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "滿足任一條件（OR）",
     "Match Mode": "匹配方式",
     "Match model name exactly": "完全匹配模型名稱",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "在模型前綴後加一個 * 進行比對（如 gpt-*）",
     "Match models containing this name": "匹配包含此名稱的模型",
     "Match models ending with this name": "匹配以此名稱結尾的模型",
     "Match models starting with this name": "匹配以此名稱開頭的模型",

@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "いずれか一致（OR）",
     "Match Mode": "マッチモード",
     "Match model name exactly": "モデル名を正確に一致",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "末尾に * を 1 つ付けてモデル名を前方一致で絞り込む（例：gpt-*）",
     "Match models containing this name": "この名前を含むモデルを一致",
     "Match models ending with this name": "この名前で終わるモデルを一致",
     "Match models starting with this name": "この名前で始まるモデルを一致",

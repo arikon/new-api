@@ -151,6 +151,7 @@ export type RequestPluginInstance = {
   global: boolean
   groups: string[]
   models: string[]
+  model_patterns?: boolean
   config: Record<string, unknown>
   /** Set when the instance runs where its plugin's scope says. */
   plugin_scope?: RequestPluginScope | null

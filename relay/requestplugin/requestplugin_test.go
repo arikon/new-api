@@ -1676,6 +1676,35 @@ func TestPlanScopeModels(t *testing.T) {
 	assert.Equal(t, []string{"any"}, ids("GPT-4O"))
 }
 
+func TestPlanModelPatterns(t *testing.T) {
+	setupPlugins(t, `[
+		{"id":"legacy","plugin":"rp-stages","enabled":true,"global":true,"models":["gpt-*"]},
+		{"id":"group","plugin":"rp-stages","enabled":true,"groups":["vip"],"model_patterns":true,"models":["gpt-*","claude","vendor/model-*"]},
+		{"id":"bound","plugin":"rp-stages","enabled":true,"model_patterns":true,"models":["gpt-*"]},
+		{"id":"literal","plugin":"rp-stages","enabled":true,"global":true,"model_patterns":true,"models":["*","g*t-*","gpt-**","gpt-?"]}
+	]`)
+	plan := NewPlan()
+	require.NotNil(t, plan)
+	ids := func(group, model string, bound ...string) []string {
+		var selected []string
+		for _, instance := range plan.scope(StageIngress, group, model, 0, bound) {
+			selected = append(selected, instance.ID)
+		}
+		return selected
+	}
+	assert.Equal(t, []string{"group"}, ids("vip", "gpt-4o"))
+	assert.Equal(t, []string{"group", "bound"}, ids("vip", "gpt-next@effort:high", "bound", "group"))
+	assert.Equal(t, []string{"group"}, ids("vip", "vendor/model-1"))
+	assert.Equal(t, []string{"group"}, ids("vip", "claude@effort:high"))
+	assert.Empty(t, ids("default", "gpt-4o"))
+	for _, model := range []string{"glm-5", "GPT-4o", "vendor/gpt-4o", "claude-3", "gt-4o"} {
+		assert.Empty(t, ids("vip", model, "bound"), model)
+	}
+	assert.Equal(t, []string{"legacy"}, ids("default", "gpt-*"))
+	assert.Equal(t, []string{"literal"}, ids("default", "*"))
+	assert.Equal(t, []string{"literal"}, ids("default", "gpt-**"))
+}
+
 // scopedPlugin declares a scope: requests for gpt-4o or claude sent through
 // OpenAI (1) or Azure (3) channels.
 const scopedPlugin = `export const meta = {apiVersion: 1, key: "rp-scoped", name: "Scoped", version: "1.0.0", author: {name: "Test"},
@@ -1705,6 +1734,12 @@ func TestPlanScopeFollowsThePluginScope(t *testing.T) {
 	assert.Empty(t, ids(StageOutbound, "gpt-4o-mini", 1), "another model")
 	// Before a channel is selected a scope with channel types does not hold.
 	assert.Empty(t, ids(StageIngress, "gpt-4o", 0))
+
+	// The manual filter cannot widen a confirmed plugin scope, even when
+	// the plugin itself declares the requested model.
+	setInstances(t, `[{"id":"confirmed","plugin":"rp-scoped","enabled":true,"model_patterns":true,"models":["gpt-*"],
+		"plugin_scope":{"models":["gpt-*"],"channel_types":[1]}}]`)
+	assert.Empty(t, ids(StageOutbound, "gpt-4o", 1))
 
 	// A plugin update that narrows its scope applies at once; one that widens
 	// it reaches nothing new until confirmed again.

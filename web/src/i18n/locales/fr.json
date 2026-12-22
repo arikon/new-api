@@ -3807,6 +3807,7 @@
     "Match Any (OR)": "N'importe laquelle (OR)",
     "Match Mode": "Mode de correspondance",
     "Match model name exactly": "Correspondance exacte du nom du modèle",
+    "Match model prefixes with a single trailing * (e.g. gpt-*)": "Filtrer par préfixe avec un seul * à la fin (ex. gpt-*)",
     "Match models containing this name": "Correspondance des modèles contenant ce nom",
     "Match models ending with this name": "Correspondance des modèles se terminant par ce nom",
     "Match models starting with this name": "Correspondance des modèles commençant par ce nom",
