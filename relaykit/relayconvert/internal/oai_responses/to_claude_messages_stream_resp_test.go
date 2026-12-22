@@ -128,3 +128,31 @@ func joinedClaudeDeltas(responses []*dto.ClaudeResponse, deltaType string) strin
 	}
 	return result.String()
 }
+
+func TestResponsesToClaudeFailedResponse(t *testing.T) {
+	for _, code := range []string{"context_length_exceeded", "rate_limit_exceeded"} {
+		t.Run(code, func(t *testing.T) {
+			resp := &dto.OpenAIResponsesResponse{Status: []byte(`"failed"`), Error: map[string]any{"code": code, "message": "limit reached"}}
+			answer, _, err := ResponsesResponseToClaudeMessagesResponse(resp)
+			assert.Nil(t, answer)
+			assert.ErrorContains(t, err, code)
+			assert.ErrorContains(t, err, "limit reached")
+
+			state := NewResponsesToClaudeStreamState("", "")
+			chunks, _, err := state.ConvertChunk(&dto.ResponsesStreamResponse{Type: "response.failed", Response: resp}, 0)
+			assert.ErrorContains(t, err, code)
+			assert.ErrorContains(t, err, "limit reached")
+			assert.Empty(t, chunks)
+			final, err := state.Finalize(0)
+			require.NoError(t, err)
+			assert.Empty(t, final)
+		})
+	}
+}
+
+func TestResponsesToClaudeTopLevelError(t *testing.T) {
+	state := NewResponsesToClaudeStreamState("", "")
+	_, _, err := state.ConvertChunk(&dto.ResponsesStreamResponse{Type: "error", Code: "server_error", Message: "unavailable"}, 0)
+	require.ErrorContains(t, err, "server_error")
+	assert.ErrorContains(t, err, "unavailable")
+}
