@@ -17,6 +17,9 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 		return nil, nil, errors.New("response is nil")
 	}
 
+	if err := validateClaudeCalls(resp); err != nil {
+		return nil, nil, err
+	}
 	usage := UsageFromResponsesUsage(resp.Usage)
 	if responseStatusString(resp) == "failed" || resp.Error != nil {
 		return nil, usage, claudeResponseFailure(resp, "", "")
@@ -58,6 +61,9 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 				claudeResponse.Content = append(claudeResponse.Content, block)
 			}
 		case responsesOutputTypeFunctionCall, responsesOutputTypeCustomToolCall:
+			if responseStatusString(resp) == "incomplete" {
+				continue
+			}
 			sawToolCall = true
 			callID := strings.TrimSpace(output.CallId)
 			if callID == "" {
@@ -67,7 +73,7 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 				Type:  "tool_use",
 				Id:    callID,
 				Name:  output.Name,
-				Input: responsesArgumentsToClaudeInput(output.ArgumentsString()),
+				Input: responsesArgumentsToClaudeInput(claudeCallArguments(&output)),
 			})
 		}
 	}

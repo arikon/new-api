@@ -1,6 +1,7 @@
 package relayconvert
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -576,7 +577,7 @@ func TestConvertStreamResponseStatefulDirectResponsesToClaude(t *testing.T) {
 
 	state.SetUsage(&dto.Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5})
 	_, err = FinalizeStreamResponse(nil, info, state)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Equal(t, 5, state.Usage().TotalTokens)
 }
 

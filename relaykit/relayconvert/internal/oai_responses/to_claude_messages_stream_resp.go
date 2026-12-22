@@ -2,6 +2,7 @@ package oairesponses
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -19,6 +20,7 @@ type ResponsesToClaudeStreamState struct {
 	sentMessageStart bool
 	done             bool
 	sawToolCall      bool
+	holding          bool
 	nextBlockIndex   int
 	blocks           []*responsesClaudeStreamBlock
 	byOutputIndex    map[int]*responsesClaudeStreamBlock
@@ -33,6 +35,11 @@ type responsesClaudeStreamBlock struct {
 	ItemID              string
 	CallID              string
 	Name                string
+	Held                bool
+	Confirmed           bool
+	Invalid             bool
+	ToolType            string
+	PendingAnnotations  []any
 	Started             bool
 	Stopped             bool
 	Value               strings.Builder
@@ -163,23 +170,38 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 		if err != nil {
 			return nil, s.Usage, err
 		}
-		if event.Arguments == nil {
+		value := event.Arguments
+		if event.Type == responsesEventCustomToolInputDone {
+			value = event.Input
+		}
+		if value == nil {
 			return nil, s.Usage, nil
 		}
-		return s.mergeFinalValue(block, *event.Arguments, estimatedInputTokens), s.Usage, nil
+		if !strings.HasPrefix(*value, block.Value.String()) {
+			return nil, s.Usage, fmt.Errorf("conflicting Responses tool arguments")
+		}
+		return s.mergeFinalValue(block, *value, estimatedInputTokens), s.Usage, nil
 	case responsesEventCompleted, responsesEventDone, responsesEventIncomplete:
-		responses, err := s.finish(event.Response, estimatedInputTokens)
+		response := event.Response
+		if event.Type == responsesEventIncomplete {
+			response = &dto.OpenAIResponsesResponse{}
+			if event.Response != nil {
+				*response = *event.Response
+			}
+			response.Status = []byte(`"incomplete"`)
+		}
+		responses, err := s.finish(response, estimatedInputTokens)
 		return responses, s.Usage, err
 	default:
 		return nil, s.Usage, nil
 	}
 }
 
-func (s *ResponsesToClaudeStreamState) Finalize(estimatedInputTokens int) ([]*dto.ClaudeResponse, error) {
+func (s *ResponsesToClaudeStreamState) Finalize(_ int) ([]*dto.ClaudeResponse, error) {
 	if s == nil || s.done {
 		return nil, nil
 	}
-	return s.finish(nil, estimatedInputTokens)
+	return nil, io.ErrUnexpectedEOF
 }
 
 func (s *ResponsesToClaudeStreamState) applyResponseMetadata(response *dto.OpenAIResponsesResponse) {
@@ -227,8 +249,12 @@ func (s *ResponsesToClaudeStreamState) ensureBlock(event *dto.ResponsesStreamRes
 		}
 	}
 	if block == nil {
-		block = &responsesClaudeStreamBlock{Index: s.nextBlockIndex, Kind: kind}
-		s.nextBlockIndex++
+		if kind == "tool_use" {
+			// Keep the first tool and subsequent blocks in their existing
+			// accumulators until the terminal snapshot confirms the calls.
+			s.holding = true
+		}
+		block = &responsesClaudeStreamBlock{Kind: kind, Held: s.holding}
 		s.blocks = append(s.blocks, block)
 	}
 	if block.Kind == "" {
@@ -236,6 +262,25 @@ func (s *ResponsesToClaudeStreamState) ensureBlock(event *dto.ResponsesStreamRes
 	}
 	if block.Kind != kind {
 		return nil, fmt.Errorf("Responses output item changed from %s to %s", block.Kind, kind)
+	}
+	if kind == "tool_use" {
+		if id := responseStreamEventItemID(event); id != "" && block.ItemID != "" && id != block.ItemID {
+			return nil, fmt.Errorf("conflicting Responses tool item IDs")
+		}
+		if event.Name != "" && block.Name != "" && event.Name != block.Name {
+			return nil, fmt.Errorf("conflicting Responses tool names")
+		}
+		if event.Name != "" {
+			block.Name = event.Name
+		}
+		if item := event.Item; item != nil {
+			if block.ToolType != "" && block.ToolType != item.Type ||
+				block.Name != "" && item.Name != "" && block.Name != item.Name ||
+				block.CallID != "" && item.CallId != "" && block.CallID != item.CallId {
+				return nil, fmt.Errorf("conflicting Responses tool identity")
+			}
+			block.ToolType = item.Type
+		}
 	}
 	s.applyBlockMetadata(block, event)
 	s.lastByKind[kind] = block
@@ -273,8 +318,6 @@ func (s *ResponsesToClaudeStreamState) applyBlockMetadata(block *responsesClaude
 	}
 	if callID := strings.TrimSpace(event.Item.CallId); callID != "" {
 		block.CallID = callID
-	} else if block.CallID == "" {
-		block.CallID = strings.TrimSpace(event.Item.ID)
 	}
 	if name := strings.TrimSpace(event.Item.Name); name != "" {
 		block.Name = name
@@ -282,7 +325,7 @@ func (s *ResponsesToClaudeStreamState) applyBlockMetadata(block *responsesClaude
 }
 
 func (s *ResponsesToClaudeStreamState) startBlock(block *responsesClaudeStreamBlock, estimatedInputTokens int) []*dto.ClaudeResponse {
-	if block == nil || block.Started || block.Stopped {
+	if block == nil || block.Held || block.Started || block.Stopped {
 		return nil
 	}
 	var content dto.ClaudeMediaMessage
@@ -304,6 +347,8 @@ func (s *ResponsesToClaudeStreamState) startBlock(block *responsesClaudeStreamBl
 	default:
 		return nil
 	}
+	block.Index = s.nextBlockIndex
+	s.nextBlockIndex++
 	block.Started = true
 	responses := s.ensureMessageStart(estimatedInputTokens)
 	index := block.Index
@@ -422,7 +467,17 @@ func (s *ResponsesToClaudeStreamState) applyOutputItem(event *dto.ResponsesStrea
 		responses = append(responses, s.mergeFinalValue(block, text.String(), estimatedInputTokens)...)
 		responses = append(responses, s.appendAnnotations(block, annotations, estimatedInputTokens, true)...)
 	case "tool_use":
-		responses = append(responses, s.mergeFinalValue(block, item.ArgumentsString(), estimatedInputTokens)...)
+		value := item.ArgumentsString()
+		if item.Type == responsesOutputTypeCustomToolCall {
+			value = item.InputString()
+		}
+		if stop && item.Status != "" && item.Status != "completed" {
+			block.Invalid = true
+		}
+		if value != "" && !strings.HasPrefix(value, block.Value.String()) {
+			block.Invalid = true
+		}
+		responses = append(responses, s.mergeFinalValue(block, value, estimatedInputTokens)...)
 	}
 	if stop {
 		responses = append(responses, s.stopBlock(block, estimatedInputTokens)...)
@@ -444,6 +499,10 @@ func (s *ResponsesToClaudeStreamState) appendAnnotations(block *responsesClaudeS
 	} else {
 		block.AnnotationCount += len(annotations)
 	}
+	if block.Held {
+		block.PendingAnnotations = append(block.PendingAnnotations, remaining...)
+		return nil
+	}
 	citations := responsesAnnotationsToClaude(remaining, block.Value.String())
 	if len(citations) == 0 {
 		return nil
@@ -464,21 +523,59 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 	if s.done {
 		return nil, nil
 	}
+	if response == nil {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err := validateClaudeCalls(response); err != nil {
+		return nil, err
+	}
+	incomplete := responseStatusString(response) == "incomplete"
 	s.applyResponseMetadata(response)
 	responses := make([]*dto.ClaudeResponse, 0)
-	if response != nil {
-		for outputIndex := range response.Output {
-			index := outputIndex
-			item := response.Output[outputIndex]
-			event := &dto.ResponsesStreamResponse{OutputIndex: &index, ItemID: item.ID, Item: &item}
-			itemResponses, err := s.applyOutputItem(event, estimatedInputTokens, true)
+	for outputIndex := range response.Output {
+		index := outputIndex
+		item := response.Output[outputIndex]
+		event := &dto.ResponsesStreamResponse{OutputIndex: &index, ItemID: item.ID, Item: &item}
+		if isResponsesToolOutputType(item.Type) {
+			if incomplete {
+				continue
+			}
+			block, err := s.ensureBlock(event, "tool_use")
 			if err != nil {
 				return nil, err
 			}
-			responses = append(responses, itemResponses...)
+			value := item.ArgumentsString()
+			if item.Type == responsesOutputTypeCustomToolCall {
+				value = item.InputString()
+			}
+			if block.Invalid || block.Confirmed || !strings.HasPrefix(value, block.Value.String()) {
+				return nil, fmt.Errorf("inconsistent Responses tool call at index %d", index)
+			}
+			// A final snapshot may only extend previously received deltas.
+			block.Confirmed = true
+			block.Value.Reset()
+			block.Value.WriteString(claudeCallArguments(&item))
+			continue
 		}
+		itemResponses, err := s.applyOutputItem(event, estimatedInputTokens, true)
+		if err != nil {
+			return nil, err
+		}
+		responses = append(responses, itemResponses...)
 	}
 	for _, block := range s.blocks {
+		if block.Kind == "tool_use" && !block.Confirmed {
+			if incomplete {
+				continue
+			}
+			return nil, fmt.Errorf("Responses tool call missing from final output")
+		}
+		block.Held = false
+		if len(block.PendingAnnotations) > 0 {
+			responses = append(responses, s.flushBlock(block, estimatedInputTokens)...)
+			responses = append(responses, s.appendAnnotations(block, block.PendingAnnotations, estimatedInputTokens, false)...)
+			block.PendingAnnotations = nil
+		}
 		responses = append(responses, s.stopBlock(block, estimatedInputTokens)...)
 	}
 	responses = append(responses, s.ensureMessageStart(estimatedInputTokens)...)
