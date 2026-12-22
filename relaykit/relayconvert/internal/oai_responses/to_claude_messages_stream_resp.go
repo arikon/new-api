@@ -338,11 +338,7 @@ func (s *ResponsesToClaudeStreamState) startBlock(block *responsesClaudeStreamBl
 		if block.Name == "" {
 			return nil
 		}
-		callID := block.CallID
-		if callID == "" {
-			callID = block.ItemID
-		}
-		content = dto.ClaudeMediaMessage{Type: "tool_use", Id: callID, Name: block.Name, Input: map[string]any{}}
+		content = dto.ClaudeMediaMessage{Type: "tool_use", Id: block.CallID, Name: block.Name, Input: map[string]any{}}
 		s.sawToolCall = true
 	default:
 		return nil
@@ -529,7 +525,7 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 	if err := validateClaudeCalls(response); err != nil {
 		return nil, err
 	}
-	incomplete := responseStatusString(response) == "incomplete"
+	suppressCalls := suppressClaudeCalls(response)
 	s.applyResponseMetadata(response)
 	responses := make([]*dto.ClaudeResponse, 0)
 	for outputIndex := range response.Output {
@@ -537,7 +533,7 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 		item := response.Output[outputIndex]
 		event := &dto.ResponsesStreamResponse{OutputIndex: &index, ItemID: item.ID, Item: &item}
 		if isResponsesToolOutputType(item.Type) {
-			if incomplete {
+			if suppressCalls {
 				continue
 			}
 			block, err := s.ensureBlock(event, "tool_use")
@@ -565,7 +561,7 @@ func (s *ResponsesToClaudeStreamState) finish(response *dto.OpenAIResponsesRespo
 	}
 	for _, block := range s.blocks {
 		if block.Kind == "tool_use" && !block.Confirmed {
-			if incomplete {
+			if suppressCalls {
 				continue
 			}
 			return nil, fmt.Errorf("Responses tool call missing from final output")

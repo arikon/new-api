@@ -14,14 +14,15 @@ func claudeCallFixture() dto.ResponsesOutput {
 
 func TestClaudeRejectsInvalidCalls(t *testing.T) {
 	for name, change := range map[string]func(*dto.ResponsesOutput){
-		"incomplete":   func(c *dto.ResponsesOutput) { c.Status = "incomplete" },
-		"empty":        func(c *dto.ResponsesOutput) { c.Arguments = nil },
-		"malformed":    func(c *dto.ResponsesOutput) { c.Arguments = []byte(`{"q":`) },
-		"array":        func(c *dto.ResponsesOutput) { c.Arguments = []byte(`[]`) },
-		"null":         func(c *dto.ResponsesOutput) { c.Arguments = []byte(`null`) },
-		"missing ID":   func(c *dto.ResponsesOutput) { c.CallId = ""; c.ID = "" },
-		"missing name": func(c *dto.ResponsesOutput) { c.Name = " " },
-		"duplicate":    func(c *dto.ResponsesOutput) {},
+		"incomplete":      func(c *dto.ResponsesOutput) { c.Status = "incomplete" },
+		"empty":           func(c *dto.ResponsesOutput) { c.Arguments = nil },
+		"malformed":       func(c *dto.ResponsesOutput) { c.Arguments = []byte(`{"q":`) },
+		"array":           func(c *dto.ResponsesOutput) { c.Arguments = []byte(`[]`) },
+		"null":            func(c *dto.ResponsesOutput) { c.Arguments = []byte(`null`) },
+		"missing call ID": func(c *dto.ResponsesOutput) { c.CallId = "" },
+		"missing ID":      func(c *dto.ResponsesOutput) { c.CallId = ""; c.ID = "" },
+		"missing name":    func(c *dto.ResponsesOutput) { c.Name = " " },
+		"duplicate":       func(c *dto.ResponsesOutput) {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			call := claudeCallFixture()
@@ -42,7 +43,7 @@ func TestClaudeRejectsInvalidCalls(t *testing.T) {
 }
 
 func TestClaudeWaitsForTerminalCall(t *testing.T) {
-	for _, name := range []string{"complete", "incomplete", "changed", "removed", "renamed", "EOF"} {
+	for _, name := range []string{"complete", "incomplete", "changed", "removed", "renamed", "lost call ID", "EOF"} {
 		t.Run(name, func(t *testing.T) {
 			state := NewResponsesToClaudeStreamState("", "")
 			call := claudeCallFixture()
@@ -62,6 +63,8 @@ func TestClaudeWaitsForTerminalCall(t *testing.T) {
 				response.Output[0].Arguments = []byte(`{"q":3}`)
 			case "removed":
 				response.Output = nil
+			case "lost call ID":
+				response.Output[0].CallId = ""
 			case "renamed":
 				response.Output[0].Name = "other"
 			case "incomplete":
@@ -130,4 +133,23 @@ func TestClaudeCustomToolUsesStringInput(t *testing.T) {
 	events, _, err := state.ConvertChunk(&dto.ResponsesStreamResponse{Type: responsesEventCompleted, Response: response}, 0)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"input":"hello"}`, joinedClaudeDeltas(events, "input_json_delta"))
+}
+
+func TestClaudeFailedResponsesSuppressCalls(t *testing.T) {
+	for _, status := range []string{`"failed"`, `"completed"`} {
+		call := claudeCallFixture()
+		response := &dto.OpenAIResponsesResponse{Status: []byte(status), Error: map[string]any{"code": "rate_limit_exceeded"}, Output: []dto.ResponsesOutput{call}}
+		message, _, err := ResponsesResponseToClaudeMessagesResponse(response)
+		if err != nil {
+			require.ErrorContains(t, err, "rate_limit_exceeded")
+		}
+		if message != nil {
+			for _, block := range message.Content {
+				require.NotEqual(t, "tool_use", block.Type)
+			}
+		}
+		state := NewResponsesToClaudeStreamState("", "")
+		events, _, _ := state.ConvertChunk(&dto.ResponsesStreamResponse{Type: responsesEventDone, Response: response}, 0)
+		require.Empty(t, responsesOfType(events, "content_block_start"))
+	}
 }
