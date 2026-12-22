@@ -205,7 +205,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 				})
 			case "tool_result":
 				flushContent()
-				output, err := claudeToolResultToResponsesOutput(block.Content)
+				output, err := claudeToolResultToResponsesOutput(block.Content, block.IsError != nil && *block.IsError)
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
@@ -282,18 +282,27 @@ func claudeToolChoiceToResponses(value any) (json.RawMessage, json.RawMessage, e
 	return toolChoice, parallelToolCalls, nil
 }
 
-func claudeToolResultToResponsesOutput(content any) (any, error) {
-	if content == nil {
-		return "", nil
-	}
-	if text, ok := content.(string); ok {
+func claudeToolResultToResponsesOutput(content any, failed bool) (any, error) {
+	// Responses has no is_error field. Keep the error marker within the
+	// matching function output, including when a tool returns only media.
+	const marker = "Tool error"
+	if text, ok := content.(string); ok || content == nil {
+		if failed {
+			if text == "" {
+				return marker, nil
+			}
+			return marker + ": " + text, nil
+		}
 		return text, nil
 	}
 	blocks, err := kitutil.Any2Type[[]dto.ClaudeMediaMessage](content)
 	if err != nil {
 		return content, nil
 	}
-	parts := make([]map[string]any, 0, len(blocks))
+	parts := make([]map[string]any, 0, len(blocks)+1)
+	if failed {
+		parts = append(parts, map[string]any{"type": "input_text", "text": marker})
+	}
 	for _, block := range blocks {
 		switch block.Type {
 		case "text", "input_text":

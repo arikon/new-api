@@ -414,6 +414,27 @@ func TestConvertRequestClaudeToResponsesPreservesMixedBlockOrder(t *testing.T) {
 	assert.Equal(t, "continue", inputContentText(t, input[5]))
 }
 
+func TestClaudeResponsesToolResultError(t *testing.T) {
+	var req dto.ClaudeRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"model":"gpt-test","messages":[{"role":"user","content":[
+ {"type":"tool_result","tool_use_id":"ok","is_error":false,"content":"ok"},
+ {"type":"tool_result","tool_use_id":"err","is_error":true,"content":"denied"},
+ {"type":"tool_result","tool_use_id":"empty","is_error":true},
+ {"type":"tool_result","tool_use_id":"mixed","is_error":true,"content":[{"type":"text","text":"failed"},{"type":"image","source":{"type":"url","url":"https://example.test/a.png"}}]}
+ ]}]}`), &req))
+	result, err := ConvertRequestByID(context.Background(), nil, ConverterClaudeMessagesToOpenAIResponses, &req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+ {"type":"function_call_output","call_id":"ok","output":"ok"},
+ {"type":"function_call_output","call_id":"err","output":"Tool error: denied"},
+ {"type":"function_call_output","call_id":"empty","output":"Tool error"},
+ {"type":"function_call_output","call_id":"mixed","output":[
+ {"type":"input_text","text":"Tool error"},
+ {"type":"input_text","text":"failed"},
+ {"type":"input_image","image_url":"https://example.test/a.png","detail":"auto"}]}
+ ]`, string(result.Value.(*dto.OpenAIResponsesRequest).Input))
+}
+
 func TestConvertRequestClaudeToResponsesDefaultsImageDetail(t *testing.T) {
 	const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xoy8AAAAASUVORK5CYII="
 	req := &dto.ClaudeRequest{
