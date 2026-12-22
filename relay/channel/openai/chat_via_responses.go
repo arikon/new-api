@@ -143,7 +143,13 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			Status:    []byte(`"completed"`),
 		}
 	}
-	accumulator.SupplementResponseOutput(finalResponse)
+	if info.RelayFormat == types.RelayFormatClaude {
+		if err := reconcileBufferedClaudeOutput(finalResponse, accumulator.BuildOutput()); err != nil {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+	} else {
+		accumulator.SupplementResponseOutput(finalResponse)
+	}
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
 	if err != nil {
@@ -156,6 +162,55 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	return usage, nil
+}
+
+// A terminal response may omit text that arrived as deltas. Only the
+// terminal snapshot can authorize a call, even when the stream sent item.done.
+func reconcileBufferedClaudeOutput(final *dto.OpenAIResponsesResponse, observed []dto.ResponsesOutput) error {
+	if len(final.Output) == 0 {
+		for i := range observed {
+			if observed[i].Type == "message" || observed[i].Type == "reasoning" {
+				final.Output = append(final.Output, observed[i])
+			}
+		}
+		return nil
+	}
+	byCall := make(map[string]*dto.ResponsesOutput)
+	byItem := make(map[string]*dto.ResponsesOutput)
+	for i := range observed {
+		item := &observed[i]
+		if item.Type != "function_call" && item.Type != "custom_tool_call" {
+			continue
+		}
+		// BuildOutput falls back to the item ID when the call ID is absent.
+		if item.CallId != "" && item.CallId != item.ID {
+			byCall[item.CallId] = item
+		}
+		if item.ID != "" {
+			byItem[item.ID] = item
+		}
+	}
+	for i := range final.Output {
+		item := &final.Output[i]
+		if item.Type != "function_call" && item.Type != "custom_tool_call" {
+			continue
+		}
+		for _, previous := range []*dto.ResponsesOutput{byCall[item.CallId], byItem[item.ID]} {
+			if previous == nil {
+				continue
+			}
+			args, input := previous.ArgumentsString(), previous.InputString()
+			if previous.Type != item.Type ||
+				previous.Name != "" && previous.Name != item.Name ||
+				previous.CallId != previous.ID && previous.CallId != "" && previous.CallId != item.CallId ||
+				previous.ID != "" && item.ID != "" && previous.ID != item.ID ||
+				args != "" && args != item.ArgumentsString() ||
+				input != "" && input != item.InputString() {
+				return fmt.Errorf("conflicting buffered Responses tool call")
+			}
+		}
+	}
+	return nil
 }
 
 func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) (any, *dto.Usage, error) {

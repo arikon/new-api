@@ -382,3 +382,37 @@ func TestConvertedClaudeStreamFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertedClaudeBufferRequiresConfirmedCalls(t *testing.T) {
+	const call = `{"type":"function_call","status":"completed","id":"fc1","call_id":"c1","name":"read","arguments":"{}"}`
+	const prefix = `data: {"type":"response.output_text.delta","output_index":0,"delta":"hello"}` + "\n\n" +
+		`data: {"type":"response.output_item.done","output_index":1,"item":` + call + `}` + "\n\n"
+	for _, tc := range []struct {
+		name, output string
+		conflict     bool
+	}{
+		{"removed", "", false},
+		{"confirmed", call, false},
+		{"changed", strings.Replace(call, "{}", `{\"x\":1}`, 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := prefix + `data: {"type":"response.completed","response":{"status":"completed","output":[` + tc.output + `]}}` + "\n\n"
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, false)
+			c.Request.URL.Path = "/v1/messages"
+			info.RelayFormat = types.RelayFormatClaude
+			_, apiErr := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			if tc.conflict {
+				require.NotNil(t, apiErr)
+				assert.Empty(t, recorder.Body.String())
+				return
+			}
+			require.Nil(t, apiErr)
+			if tc.output == "" {
+				assert.Contains(t, recorder.Body.String(), "hello")
+				assert.NotContains(t, recorder.Body.String(), "tool_use")
+			} else {
+				assert.Contains(t, recorder.Body.String(), `"type":"tool_use"`)
+			}
+		})
+	}
+}
