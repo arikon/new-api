@@ -333,3 +333,52 @@ func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {
 		offset += idx + len(part)
 	}
 }
+
+func TestConvertedClaudeStreamFailure(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const text = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+	const failed = `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"slow down"},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}` + "\n\n"
+	t.Run("after text", func(t *testing.T) {
+		c, recorder, resp, info := newResponsesChatTestContext(t, text+failed, true)
+		c.Request.URL.Path = "/v1/messages"
+		info.RelayFormat = types.RelayFormatClaude
+		usage, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Equal(t, 5, usage.TotalTokens)
+		got := recorder.Body.String()
+		assert.Equal(t, 1, strings.Count(got, "event: error\n"))
+		assert.Contains(t, got, `"type":"rate_limit_exceeded"`)
+		assert.Contains(t, got, "slow down")
+		assert.NotContains(t, got, "event: message_stop")
+	})
+	for _, tc := range []struct {
+		name, body string
+		stream     bool
+		code       types.ErrorCode
+	}{
+		{"before text", failed, true, "rate_limit_exceeded"},
+		{"context", `data: {"type":"error","code":"context_length_exceeded","message":"too long"}` + "\n\n", true, "context_length_exceeded"},
+		{"buffered", failed, false, "rate_limit_exceeded"},
+		{"truncated stream", text, true, types.ErrorCodeBadResponse},
+		{"truncated buffer", text, false, types.ErrorCodeBadResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder, resp, info := newResponsesChatTestContext(t, tc.body, tc.stream)
+			c.Request.URL.Path = "/v1/messages"
+			info.RelayFormat = types.RelayFormatClaude
+			handler := OaiResponsesToChatStreamHandler
+			if !tc.stream {
+				handler = OaiResponsesToChatBufferedStreamHandler
+			}
+			usage, apiErr := handler(c, info, resp)
+			require.NotNil(t, apiErr)
+			assert.Nil(t, usage)
+			assert.Equal(t, tc.code, apiErr.GetErrorCode())
+			assert.NotContains(t, recorder.Body.String(), "message_stop")
+		})
+	}
+}
