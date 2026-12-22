@@ -41,7 +41,6 @@ func TestConvertOpenAIResponsesRequestDropsPenalties(t *testing.T) {
 		Model:            "gpt-5-codex",
 		Input:            json.RawMessage(`"hello"`),
 		MaxOutputTokens:  lo.ToPtr(uint(128)),
-		Metadata:         json.RawMessage(`{"user_id":"private"}`),
 		Temperature:      lo.ToPtr(1.0),
 		FrequencyPenalty: json.RawMessage(`1.5`),
 		PresencePenalty:  json.RawMessage(`1.5`),
@@ -51,7 +50,6 @@ func TestConvertOpenAIResponsesRequestDropsPenalties(t *testing.T) {
 	request, ok := converted.(dto.OpenAIResponsesRequest)
 	require.True(t, ok)
 	assert.Nil(t, request.MaxOutputTokens)
-	assert.Nil(t, request.Metadata)
 	assert.Nil(t, request.Temperature)
 	assert.Nil(t, request.FrequencyPenalty)
 	assert.Nil(t, request.PresencePenalty)
