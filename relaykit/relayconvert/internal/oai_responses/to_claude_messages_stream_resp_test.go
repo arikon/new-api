@@ -95,6 +95,46 @@ func TestResponsesToClaudeStreamDoesNotRepeatBlocksFromDoneAndCompletedEvents(t 
 	assert.Empty(t, repeated)
 }
 
+func TestResponsesToClaudeRefusal(t *testing.T) {
+	var completed dto.ResponsesStreamResponse
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"msg","role":"assistant","content":[{"type":"refusal","refusal":"No thanks"}]}]}}`), &completed))
+	answer, _, err := ResponsesResponseToClaudeMessagesResponse(completed.Response)
+	require.NoError(t, err)
+	require.Len(t, answer.Content, 1)
+	assert.Equal(t, "No thanks", *answer.Content[0].Text)
+
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"final only", nil},
+		{"delta and done", []string{
+			`{"type":"response.refusal.delta","item_id":"msg","delta":"No"}`,
+			`{"type":"response.refusal.done","item_id":"msg","refusal":"No thanks"}`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewResponsesToClaudeStreamState("", "")
+			var output []*dto.ClaudeResponse
+			for _, raw := range tc.chunks {
+				var chunk dto.ResponsesStreamResponse
+				require.NoError(t, kitutil.Unmarshal([]byte(raw), &chunk))
+				converted, _, err := state.ConvertChunk(&chunk, 0)
+				require.NoError(t, err)
+				output = append(output, converted...)
+			}
+			if len(tc.chunks) > 0 {
+				assert.Equal(t, "No thanks", joinedClaudeDeltas(output, "text_delta"))
+			}
+			final, _, err := state.ConvertChunk(&completed, 0)
+			require.NoError(t, err)
+			output = append(output, final...)
+			assert.Equal(t, "No thanks", joinedClaudeDeltas(output, "text_delta"))
+			assert.Len(t, responsesOfType(output, "content_block_stop"), 1)
+		})
+	}
+}
+
 func responsesOfType(responses []*dto.ClaudeResponse, responseType string) []*dto.ClaudeResponse {
 	filtered := make([]*dto.ClaudeResponse, 0)
 	for _, response := range responses {
