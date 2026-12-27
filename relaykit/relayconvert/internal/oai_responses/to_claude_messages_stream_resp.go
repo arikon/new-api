@@ -95,8 +95,7 @@ func (s *ResponsesToClaudeStreamState) ConvertChunk(event *dto.ResponsesStreamRe
 	}
 
 	s.applyResponseMetadata(event.Response)
-	if event.Type == responsesEventFailed || event.Type == responsesEventError || event.Type == "error" ||
-		(event.Response != nil && (event.Response.Error != nil || responseStatusString(event.Response) == "failed")) {
+	if event.IsFailure() || (event.Response != nil && event.Response.Error != nil) {
 		s.done = true
 		return nil, s.Usage, claudeResponseFailure(event.Response, event.Code, event.Message)
 	}

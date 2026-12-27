@@ -10,8 +10,8 @@ import (
 
 // A provider error takes precedence over any partial calls in its payload.
 func suppressClaudeCalls(resp *dto.OpenAIResponsesResponse) bool {
-	status := responseStatusString(resp)
-	return resp.Error != nil || status == "failed" || status == "incomplete"
+	status := resp.StatusString()
+	return resp.Error != nil || resp.FailureType() != "" || status == "incomplete"
 }
 
 // A client may execute a tool as soon as its block closes. Validate the entire
@@ -21,7 +21,7 @@ func validateClaudeCalls(resp *dto.OpenAIResponsesResponse) error {
 		return nil
 	}
 	seen := make(map[string]bool)
-	status := responseStatusString(resp)
+	status := resp.StatusString()
 	for i := range resp.Output {
 		item := &resp.Output[i]
 		if !isResponsesToolOutputType(item.Type) {

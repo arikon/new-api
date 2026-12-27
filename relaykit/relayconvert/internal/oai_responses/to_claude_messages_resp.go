@@ -21,7 +21,7 @@ func ResponsesResponseToClaudeMessagesResponse(resp *dto.OpenAIResponsesResponse
 		return nil, nil, err
 	}
 	usage := UsageFromResponsesUsage(resp.Usage)
-	if responseStatusString(resp) == "failed" || resp.Error != nil {
+	if resp.FailureType() != "" || resp.Error != nil {
 		return nil, usage, claudeResponseFailure(resp, "", "")
 	}
 	claudeResponse := &dto.ClaudeResponse{

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestPrepareResponsesRequestRetainsConvertedAdaptor(t *testing.T) {
@@ -354,4 +356,133 @@ func TestApplySystemPromptIfNeededSkipsToolLoadingMessages(t *testing.T) {
 			assert.Equal(t, tt.wantOverride, overrideSet)
 		})
 	}
+}
+
+func TestClaudeExplicitBreakpointsByUpstream(t *testing.T) {
+	const raw = `{
+	"model":"alias","system":[{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"suffix"}],
+	"messages":[{"role":"user","content":[{"type":"text","text":"reference","cache_control":{"type":"ephemeral"}},{"type":"text","text":"question"}]},
+	{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"read","input":{}}]},
+	{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"result","cache_control":{"type":"ephemeral"}}]}]}`
+	native := constant.GetChannelBaseURL(constant.ChannelTypeOpenAI)
+	for _, tc := range []struct {
+		name       string
+		channel    int
+		url, model string
+		target     relaytypes.RelayFormat
+		want       bool
+	}{
+		{"chat", constant.ChannelTypeOpenAI, native, "gpt-5.6-sol", relaytypes.RelayFormatOpenAI, true},
+		{"responses", constant.ChannelTypeOpenAI, native + "/", "gpt-6.2-astra", relaytypes.RelayFormatOpenAIResponses, true},
+		{"snapshot", constant.ChannelTypeOpenAI, native, "gpt-5.6-2026-07-01", relaytypes.RelayFormatOpenAIResponses, true},
+		{"OpenRouter Responses", constant.ChannelTypeOpenRouter, "https://openrouter.ai/api", "anthropic/claude-sonnet-4", relaytypes.RelayFormatOpenAIResponses, true},
+		{"old model", constant.ChannelTypeOpenAI, native, "gpt-5.5", relaytypes.RelayFormatOpenAI, false},
+		{"unknown compat", constant.ChannelTypeOpenAI, "https://other.example", "gpt-5.6", relaytypes.RelayFormatOpenAIResponses, false},
+		{"strict", constant.ChannelTypeOpenCode, "https://other.example", "glm-5.2", relaytypes.RelayFormatOpenAI, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.Unmarshal([]byte(raw), &req))
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: tc.channel, ChannelBaseUrl: tc.url, UpstreamModelName: tc.model}}
+			result, err := relayconvert.ConvertRequest(t.Context(), info, tc.target, &req)
+			require.NoError(t, err)
+			wire, err := common.Marshal(result.Value)
+			require.NoError(t, err)
+			assert.NotContains(t, string(wire), "cache_control")
+			assert.NotContains(t, string(wire), "prompt_cache_options")
+			if !tc.want {
+				assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
+				return
+			}
+			paths := []string{"messages.0.content.0", "messages.1.content.0", "messages.3.content.0"}
+			if tc.target == relaytypes.RelayFormatOpenAIResponses {
+				paths = []string{"input.0.content.0", "input.1.content.0", "input.3.output.0"}
+				assert.Equal(t, "developer", gjson.GetBytes(wire, "input.0.role").String())
+				assert.False(t, gjson.GetBytes(wire, "instructions").Exists())
+			}
+			assert.Equal(t, len(paths), strings.Count(string(wire), `"prompt_cache_breakpoint"`))
+			for _, path := range paths {
+				assert.JSONEq(t, `{"mode":"explicit"}`, gjson.GetBytes(wire, path+".prompt_cache_breakpoint").Raw, path)
+			}
+		})
+	}
+}
+
+func TestClaudeToolResultBreakpointFollowsImages(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"url","url":"https://example.test/i.png"}}`
+	const mark = `,"cache_control":{"type":"ephemeral"}`
+	for _, tc := range []struct{ name, results, path string }{
+		{"image only", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]` + mark + `}`, "messages.1.content.0"},
+		{"text and image", `{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"seen"},` + image + `]` + mark + `}`, "messages.1.content.0"},
+		{"earlier parallel image", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]},{"type":"tool_result","tool_use_id":"b","content":"ok"` + mark + `}`, "messages.2.content.0"},
+		{"later parallel result", `{"type":"tool_result","tool_use_id":"a","content":[` + image + `]` + mark + `},{"type":"tool_result","tool_use_id":"b","content":"ok"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.ClaudeRequest
+			require.NoError(t, common.Unmarshal([]byte(`{"model":"gpt-5.6","messages":[{"role":"user","content":[`+tc.results+`,{"type":"text","text":"next"}]}]}`), &req))
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: constant.GetChannelBaseURL(constant.ChannelTypeOpenAI), UpstreamModelName: req.Model}}
+			out, err := relayconvert.ConvertRequest(t.Context(), info, relaytypes.RelayFormatOpenAI, &req)
+			require.NoError(t, err)
+			wire, err := common.Marshal(out.Value)
+			require.NoError(t, err)
+			assert.Contains(t, string(wire), "https://example.test/i.png")
+			if tc.path == "" {
+				assert.NotContains(t, string(wire), "prompt_cache_breakpoint")
+				require.Len(t, out.Diagnostics, 1)
+				assert.Equal(t, "cache_breakpoint_reordered", out.Diagnostics[0].Code)
+				strict := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: info.ChannelBaseUrl, UpstreamModelName: req.Model,
+					ChannelOtherSettings: dto.ChannelOtherSettings{ToolLossPolicy: "strict"},
+				}}
+				_, err = relayconvert.ConvertRequest(t.Context(), strict, relaytypes.RelayFormatOpenAI, &req)
+				var loss *relaytypes.ConversionLossError
+				require.ErrorAs(t, err, &loss)
+				assert.Equal(t, out.Diagnostics, loss.Diagnostics)
+				return
+			}
+			assert.Equal(t, 1, strings.Count(string(wire), "prompt_cache_breakpoint"))
+			assert.Equal(t, "image_url", gjson.GetBytes(wire, tc.path+".type").String())
+			assert.Equal(t, "explicit", gjson.GetBytes(wire, tc.path+".prompt_cache_breakpoint.mode").String())
+		})
+	}
+}
+
+func TestClaudeResponsesSchemaForwardedWithoutDebugDisclosure(t *testing.T) {
+	var logs strings.Builder
+	previousDebug, previousWriter := common.DebugEnabled, gin.DefaultErrorWriter
+	common.DebugEnabled, gin.DefaultErrorWriter = true, &logs
+	defer func() { common.DebugEnabled, gin.DefaultErrorWriter = previousDebug, previousWriter }()
+
+	captured := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		captured <- body
+		// Stop before billing. The provider has already received the schema.
+		http.Error(w, "test rejection", http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-test")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "test-key")
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+			IncomingPath: "/v1/messages", UpstreamPath: "/v1/responses", Converter: relayconvert.ConverterClaudeMessagesToOpenAIResponses,
+		}}},
+	})
+	request := &dto.ClaudeRequest{
+		Model:        "gpt-test",
+		Messages:     []dto.ClaudeMessage{{Role: "user", Content: "hello"}},
+		OutputConfig: json.RawMessage(`{"format":{"type":"json_schema","schema":{"type":"object","description":"private-schema-marker"}}}`),
+	}
+	apiErr := ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, request))
+	require.NotNil(t, apiErr)
+	require.Len(t, captured, 1, "%v", apiErr)
+	assert.Equal(t, "private-schema-marker", gjson.GetBytes(<-captured, "text.format.schema.description").String())
+	assert.NotContains(t, logs.String(), "private-schema-marker")
 }
